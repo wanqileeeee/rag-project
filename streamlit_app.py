@@ -143,13 +143,20 @@ st.set_page_config(
 if not check_password():
     st.stop()
 
+PAGES = {
+    "chat": "Business Q&A",
+    "guide": "Setup guide",
+    "about": "About Us",
+    "methodology": "Methodology",
+}
+
 st.markdown(
     """
     <style>
     .main .block-container {
-        max-width: 860px;
-        padding-top: 1.5rem;
-        padding-bottom: 5rem;
+        max-width: 820px;
+        padding-top: 2rem;
+        padding-bottom: 6rem;
     }
     [data-testid="stChatMessage"] {
         padding: 0.8rem 1rem;
@@ -157,6 +164,95 @@ st.markdown(
     }
     [data-testid="stChatInput"] {
         border-radius: 1rem;
+    }
+
+    /* Sidebar: flat, left-aligned rows like a chat app's navigation. */
+    section[data-testid="stSidebar"] .stButton button {
+        justify-content: flex-start;
+        width: 100%;
+        min-height: 2.1rem;
+        padding: 0.3rem 0.65rem;
+        border: none;
+        border-radius: 0.5rem;
+        background: transparent;
+        box-shadow: none;
+        font-weight: 400;
+    }
+    section[data-testid="stSidebar"] .stButton button > div {
+        justify-content: flex-start;
+        width: 100%;
+        min-width: 0;
+    }
+    section[data-testid="stSidebar"] .stButton button p {
+        overflow: hidden;
+        text-align: left;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    section[data-testid="stSidebar"] .stButton button:hover {
+        background: rgba(128, 128, 128, 0.14);
+    }
+    section[data-testid="stSidebar"] .stButton button:focus:not(:active) {
+        box-shadow: none;
+    }
+    section[data-testid="stSidebar"] [class*="st-key-active-"] button {
+        background: rgba(128, 128, 128, 0.22);
+        font-weight: 600;
+    }
+    section[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {
+        gap: 0.1rem;
+    }
+    .sidebar-brand {
+        font-size: 1.15rem;
+        font-weight: 650;
+        margin: 0 0 0.8rem 0.65rem;
+    }
+    .sidebar-label {
+        font-size: 0.75rem;
+        font-weight: 600;
+        letter-spacing: 0.02em;
+        opacity: 0.6;
+        margin: 1rem 0 0.25rem 0.65rem;
+    }
+    .sidebar-status {
+        font-size: 0.8rem;
+        opacity: 0.75;
+        margin: 0.2rem 0 0.2rem 0.65rem;
+    }
+
+    /* Example questions: four equal cards with centred text. */
+    .st-key-examples .stButton button {
+        height: 5.5rem;
+        width: 100%;
+        padding: 0.75rem 1rem;
+        border: 1px solid rgba(128, 128, 128, 0.3);
+        border-radius: 0.9rem;
+        background: transparent;
+        white-space: normal;
+    }
+    .st-key-examples .stButton button:hover {
+        border-color: rgba(128, 128, 128, 0.6);
+        background: rgba(128, 128, 128, 0.08);
+    }
+    .st-key-examples .stButton button p {
+        font-size: 0.95rem;
+        line-height: 1.35;
+        text-align: center;
+    }
+    .empty-state {
+        text-align: center;
+        margin: 3.5rem 0 1.5rem;
+    }
+    .empty-state h2 {
+        font-weight: 600;
+        padding-bottom: 0.25rem;
+    }
+    .empty-state p {
+        opacity: 0.7;
+    }
+    .empty-state [data-testid="stHeaderActionElements"],
+    .empty-state a {
+        display: none;
     }
     </style>
     """,
@@ -192,41 +288,71 @@ active_chat = next(
     if chat["id"] == st.session_state["active_chat_id"]
 )
 
-with st.sidebar:
-    st.markdown("## ✈️ BizStart")
-    if official_retriever is not None:
-        st.success(
-            f"Official guidance ready "
-            f"({official_index.document_count} source document(s))"
-        )
-        if source_warnings:
-            st.caption("Some sources could not be indexed; check About Us.")
-    else:
-        st.warning("Official guidance is unavailable")
+page = st.session_state.setdefault("page", "chat")
+if page not in PAGES:
+    page = st.session_state["page"] = "chat"
 
-    if st.button("＋ New chat", type="tertiary", use_container_width=True):
+
+def nav_button(label: str, key: str, active: bool, icon: str | None = None) -> bool:
+    # Active rows get an "active-" key so the CSS can highlight them.
+    with st.container(key=f"{'active' if active else 'nav'}-{key}"):
+        return st.button(label, key=f"button-{key}", icon=icon, type="tertiary")
+
+
+def go_to(target: str) -> None:
+    st.session_state["page"] = target
+    st.rerun()
+
+
+with st.sidebar:
+    st.markdown('<div class="sidebar-brand">✈️ BizStart</div>', unsafe_allow_html=True)
+
+    if nav_button("New chat", "new-chat", False, icon=":material/add:"):
         chat = create_chat()
         st.session_state["chats"].insert(0, chat)
         st.session_state["active_chat_id"] = chat["id"]
-        st.rerun()
+        go_to("chat")
+    if nav_button(
+        "Setup guide", "guide", page == "guide", icon=":material/checklist:"
+    ):
+        go_to("guide")
 
-    st.divider()
-    st.caption("Chats")
+    st.markdown('<div class="sidebar-label">Recents</div>', unsafe_allow_html=True)
     for chat in st.session_state["chats"]:
-        if st.button(
-            (
-                f"**{chat['title']}**"
-                if chat["id"] == st.session_state["active_chat_id"]
-                else chat["title"]
-            ),
-            key=f"select-chat-{chat['id']}",
-            type="tertiary",
-            use_container_width=True,
-        ):
+        is_active = page == "chat" and chat["id"] == st.session_state["active_chat_id"]
+        if nav_button(chat["title"], f"chat-{chat['id']}", is_active):
             st.session_state["active_chat_id"] = chat["id"]
-            st.rerun()
+            go_to("chat")
 
-    if st.button("Reload official sources", use_container_width=True):
+    st.markdown('<div class="sidebar-label">Project</div>', unsafe_allow_html=True)
+    if nav_button("About Us", "about", page == "about", icon=":material/info:"):
+        go_to("about")
+    if nav_button(
+        "Methodology", "methodology", page == "methodology", icon=":material/schema:"
+    ):
+        go_to("methodology")
+
+    st.markdown('<div class="sidebar-label">Sources</div>', unsafe_allow_html=True)
+    if official_retriever is not None:
+        st.markdown(
+            f'<div class="sidebar-status">🟢 Official guidance ready · '
+            f"{official_index.document_count} source document(s)</div>",
+            unsafe_allow_html=True,
+        )
+        if source_warnings:
+            st.markdown(
+                '<div class="sidebar-status">Some sources could not be indexed; '
+                "see About Us.</div>",
+                unsafe_allow_html=True,
+            )
+    else:
+        st.markdown(
+            '<div class="sidebar-status">🟠 Official guidance is unavailable</div>',
+            unsafe_allow_html=True,
+        )
+    if nav_button(
+        "Reload official sources", "reload", False, icon=":material/refresh:"
+    ):
         get_official_index.clear()
         st.session_state.pop("official_index", None)
         st.session_state.pop("official_load_error", None)
@@ -236,16 +362,7 @@ with st.sidebar:
         "Chats and uploaded reference documents stay in this browser session."
     )
 
-about_tab, qa_tab, guide_tab, methodology_tab = st.tabs(
-    [
-        "About Us",
-        "Business Q&A",
-        "Personalised guide setup",
-        "Methodology",
-    ]
-)
-
-with about_tab:
+if page == "about":
     st.title("About Us")
     st.write(
         "BizStart is a Singapore-focused retrieval-augmented generation (RAG) "
@@ -344,34 +461,32 @@ Uploaded references are session-owned and are used only in that chat.
         "and answer generation. Do not attach confidential or sensitive material."
     )
 
-with qa_tab:
+if page == "chat":
     chat_messages = active_chat["messages"]
     if not chat_messages:
-        st.markdown("### What would you like to know?")
-        st.write(
-            "Ask a question about business registration, GST, business structures, "
-            "home businesses, licences, or selling online."
+        st.markdown(
+            '<div class="empty-state"><h2>What would you like to know?</h2>'
+            "<p>Ask about business registration, GST, business structures, home "
+            "businesses, licences or selling online.</p></div>",
+            unsafe_allow_html=True,
         )
         examples = (
             "When do I need to register for GST?",
-            "What is the difference between an LLP and a Pte Ltd?",
+            "How is an LLP different from a Pte Ltd?",
             "Can I run a food business from home?",
-            "What licences might an online shop need?",
+            "What licences does an online shop need?",
         )
         question = None
-        for row_start in (0, 2):
-            example_columns = st.columns(2)
-            for column, example in zip(
-                example_columns,
-                examples[row_start : row_start + 2],
-            ):
-                with column:
-                    with st.container(border=True):
-                        st.markdown(
-                            f"**{example}**"
-                        )
+        with st.container(key="examples"):
+            for row_start in (0, 2):
+                example_columns = st.columns(2)
+                for column, example in zip(
+                    example_columns,
+                    examples[row_start : row_start + 2],
+                ):
+                    with column:
                         if st.button(
-                            "Ask this",
+                            example,
                             key=f"example-{row_start}-{example}",
                             use_container_width=True,
                             disabled=official_retriever is None,
@@ -496,7 +611,7 @@ with qa_tab:
     if official_retriever is None:
         st.info("The chat will be ready when official guidance has loaded.")
 
-with guide_tab:
+if page == "guide":
     st.subheader("Build your business setup guide")
     st.write(
         "Tell us a little about your plan. BizStart will retrieve relevant "
@@ -559,7 +674,7 @@ with guide_tab:
         st.markdown(setup_result.answer)
         render_sources(setup_result.sources)
 
-with methodology_tab:
+if page == "methodology":
     st.title("Methodology")
     st.write(
         "The following sections describe the implementation data flow and the "
