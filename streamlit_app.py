@@ -91,10 +91,17 @@ def render_chat_response(chat: dict[str, Any], response: RAGResponse) -> None:
     )
 
 
-def create_chat() -> dict[str, Any]:
+CHAT_KINDS = {
+    "qa": "New Q&A chat",
+    "guide": "New setup guide",
+}
+
+
+def create_chat(kind: str = "qa") -> dict[str, Any]:
     return {
         "id": uuid4().hex,
-        "title": "New chat",
+        "kind": kind,
+        "title": CHAT_KINDS[kind],
         "messages": [],
         "upload_retriever": None,
         "indexed_upload_hashes": set(),
@@ -129,6 +136,10 @@ def initialize_chats() -> None:
         st.session_state["chats"] = [chat]
         st.session_state["active_chat_id"] = chat["id"]
 
+    for chat in st.session_state["chats"]:
+        chat.setdefault("kind", "qa")
+        if chat["title"] == "New chat":
+            chat["title"] = CHAT_KINDS[chat["kind"]]
     chat_ids = {chat["id"] for chat in st.session_state["chats"]}
     if st.session_state.get("active_chat_id") not in chat_ids:
         st.session_state["active_chat_id"] = st.session_state["chats"][0]["id"]
@@ -144,8 +155,8 @@ if not check_password():
     st.stop()
 
 PAGES = {
-    "chat": "Business Q&A",
-    "guide": "Setup guide",
+    "new": "New chat",
+    "chat": "Chat",
     "about": "About Us",
     "methodology": "Methodology",
 }
@@ -214,11 +225,6 @@ st.markdown(
         opacity: 0.6;
         margin: 1rem 0 0.25rem 0.65rem;
     }
-    .sidebar-status {
-        font-size: 0.8rem;
-        opacity: 0.75;
-        margin: 0.2rem 0 0.2rem 0.65rem;
-    }
 
     /* Example questions: four equal cards with centred text. */
     .st-key-examples .stButton button {
@@ -237,6 +243,43 @@ st.markdown(
     .st-key-examples .stButton button p {
         font-size: 0.95rem;
         line-height: 1.35;
+        text-align: center;
+    }
+    .st-key-chooser .stButton button {
+        height: 9rem;
+        padding: 1rem 1.25rem;
+        border: 1px solid rgba(128, 128, 128, 0.3);
+        border-radius: 0.9rem;
+        background: transparent;
+        white-space: normal;
+    }
+    .st-key-chooser .stButton button:hover {
+        border-color: rgba(128, 128, 128, 0.6);
+        background: rgba(128, 128, 128, 0.08);
+    }
+    .st-key-chooser .stButton button > div > span {
+        flex-direction: column;
+        align-items: center;
+        gap: 0.5rem;
+    }
+    .st-key-chooser .stButton button p {
+        display: block !important;
+    }
+    .st-key-chooser .stButton button p + p {
+        font-size: 0.88rem;
+        opacity: 0.75;
+    }
+    .st-key-chooser .stButton button * {
+        white-space: normal !important;
+        overflow: visible !important;
+        text-overflow: clip !important;
+    }
+    .st-key-chooser .stButton button [data-testid="stIconMaterial"] {
+        font-size: 1.6rem;
+    }
+    .st-key-chooser .stButton button p {
+        line-height: 1.4;
+        margin: 0 0 0.35rem;
         text-align: center;
     }
     .empty-state {
@@ -288,15 +331,17 @@ active_chat = next(
     if chat["id"] == st.session_state["active_chat_id"]
 )
 
-page = st.session_state.setdefault("page", "chat")
+page = st.session_state.setdefault("page", "new")
 if page not in PAGES:
-    page = st.session_state["page"] = "chat"
+    page = st.session_state["page"] = "new"
 
 
 def nav_button(label: str, key: str, active: bool, icon: str | None = None) -> bool:
     # Active rows get an "active-" key so the CSS can highlight them.
     with st.container(key=f"{'active' if active else 'nav'}-{key}"):
-        return st.button(label, key=f"button-{key}", icon=icon, type="tertiary")
+        return st.button(
+            label, key=f"button-{key}", icon=icon, type="tertiary", width="stretch"
+        )
 
 
 def go_to(target: str) -> None:
@@ -304,25 +349,57 @@ def go_to(target: str) -> None:
     st.rerun()
 
 
+def is_empty_chat(chat: dict[str, Any]) -> bool:
+    return not (
+        chat["messages"] or chat.get("setup_result") or chat["uploaded_names"]
+    )
+
+
+def start_chat(kind: str) -> None:
+    # Reuse an untouched chat of the same kind instead of piling up empty ones.
+    chat = next(
+        (
+            existing
+            for existing in st.session_state["chats"]
+            if existing["kind"] == kind and is_empty_chat(existing)
+        ),
+        None,
+    )
+    if chat is None:
+        chat = create_chat(kind)
+        st.session_state["chats"].insert(0, chat)
+    st.session_state["active_chat_id"] = chat["id"]
+    go_to("chat")
+
+
 with st.sidebar:
     st.markdown('<div class="sidebar-brand">✈️ BizStart</div>', unsafe_allow_html=True)
 
-    if nav_button("New chat", "new-chat", False, icon=":material/add:"):
-        chat = create_chat()
-        st.session_state["chats"].insert(0, chat)
-        st.session_state["active_chat_id"] = chat["id"]
-        go_to("chat")
-    if nav_button(
-        "Setup guide", "guide", page == "guide", icon=":material/checklist:"
-    ):
-        go_to("guide")
+    if nav_button("New chat", "new-chat", page == "new", icon=":material/add:"):
+        go_to("new")
 
-    st.markdown('<div class="sidebar-label">Recents</div>', unsafe_allow_html=True)
-    for chat in st.session_state["chats"]:
-        is_active = page == "chat" and chat["id"] == st.session_state["active_chat_id"]
-        if nav_button(chat["title"], f"chat-{chat['id']}", is_active):
-            st.session_state["active_chat_id"] = chat["id"]
-            go_to("chat")
+    for kind, heading in (
+        ("guide", "Business setup guides"),
+        ("qa", "Q&A chats"),
+    ):
+        # Hide empty chats unless they are open, so Recents only shows real work.
+        chats = [
+            chat
+            for chat in st.session_state["chats"]
+            if chat["kind"] == kind
+            and (
+                not is_empty_chat(chat)
+                or (page == "chat" and chat["id"] == active_chat["id"])
+            )
+        ]
+        if not chats:
+            continue
+        st.markdown(f'<div class="sidebar-label">{heading}</div>', unsafe_allow_html=True)
+        for chat in chats:
+            is_active = page == "chat" and chat["id"] == active_chat["id"]
+            if nav_button(chat["title"], f"chat-{chat['id']}", is_active):
+                st.session_state["active_chat_id"] = chat["id"]
+                go_to("chat")
 
     st.markdown('<div class="sidebar-label">Project</div>', unsafe_allow_html=True)
     if nav_button("About Us", "about", page == "about", icon=":material/info:"):
@@ -332,35 +409,38 @@ with st.sidebar:
     ):
         go_to("methodology")
 
-    st.markdown('<div class="sidebar-label">Sources</div>', unsafe_allow_html=True)
-    if official_retriever is not None:
-        st.markdown(
-            f'<div class="sidebar-status">🟢 Official guidance ready · '
-            f"{official_index.document_count} source document(s)</div>",
-            unsafe_allow_html=True,
-        )
-        if source_warnings:
-            st.markdown(
-                '<div class="sidebar-status">Some sources could not be indexed; '
-                "see About Us.</div>",
-                unsafe_allow_html=True,
-            )
-    else:
-        st.markdown(
-            '<div class="sidebar-status">🟠 Official guidance is unavailable</div>',
-            unsafe_allow_html=True,
-        )
-    if nav_button(
-        "Reload official sources", "reload", False, icon=":material/refresh:"
-    ):
-        get_official_index.clear()
-        st.session_state.pop("official_index", None)
-        st.session_state.pop("official_load_error", None)
-        st.rerun()
-
     st.caption(
         "Chats and uploaded reference documents stay in this browser session."
     )
+
+if page == "new":
+    st.markdown(
+        '<div class="empty-state"><h2>What would you like to do?</h2>'
+        "<p>Pick a tool to start a new chat.</p></div>",
+        unsafe_allow_html=True,
+    )
+    with st.container(key="chooser"):
+        guide_column, qa_column = st.columns(2)
+        with guide_column:
+            if st.button(
+                "**Business setup guide**\n\nTell us about your business and get a "
+                "suggested structure plus a licence checklist.",
+                key="start-guide",
+                icon=":material/checklist:",
+                width="stretch",
+            ):
+                start_chat("guide")
+        with qa_column:
+            if st.button(
+                "**Q&A bot**\n\nAsk anything about registration, GST, licences or "
+                "selling online, with cited official sources.",
+                key="start-qa",
+                icon=":material/chat:",
+                width="stretch",
+            ):
+                start_chat("qa")
+    if official_retriever is None:
+        st.info("The tools will be ready when official guidance has loaded.")
 
 if page == "about":
     st.title("About Us")
@@ -456,12 +536,18 @@ Uploaded references are session-owned and are used only in that chat.
                 )
                 st.text(f"- {pdf_path.name}{status}")
 
+    if st.button("Reload official sources", icon=":material/refresh:"):
+        get_official_index.clear()
+        st.session_state.pop("official_index", None)
+        st.session_state.pop("official_load_error", None)
+        st.rerun()
+
     st.caption(
         "Document text and retrieved excerpts are sent to OpenAI for embeddings "
         "and answer generation. Do not attach confidential or sensitive material."
     )
 
-if page == "chat":
+if page == "chat" and active_chat["kind"] == "qa":
     chat_messages = active_chat["messages"]
     if not chat_messages:
         st.markdown(
@@ -575,7 +661,7 @@ if page == "chat":
                 ),
             }
         )
-        if active_chat["title"] == "New chat":
+        if active_chat["title"] == CHAT_KINDS["qa"]:
             if question:
                 try:
                     active_chat["title"] = generate_chat_title(question)
@@ -611,7 +697,7 @@ if page == "chat":
     if official_retriever is None:
         st.info("The chat will be ready when official guidance has loaded.")
 
-if page == "guide":
+if page == "chat" and active_chat["kind"] == "guide":
     st.subheader("Build your business setup guide")
     st.write(
         "Tell us a little about your plan. BizStart will retrieve relevant "
@@ -622,7 +708,7 @@ if page == "guide":
         "requirements with ACRA, GoBusiness, and IRAS."
     )
 
-    with st.form("business_setup_form", border=True):
+    with st.form(f"business_setup_form-{active_chat['id']}", border=True):
         activity = st.text_input(
             "What will your business do?",
             placeholder="e.g. home-based bakery, TikTok shop, freelance design",
@@ -666,6 +752,8 @@ if page == "guide":
                         official_retriever=official_retriever,
                         upload_retriever=active_chat["upload_retriever"],
                     )
+                active_chat["title"] = chat_title(activity.strip().capitalize())
+                st.rerun()
             except (RAGError, OSError, ValueError) as exc:
                 st.error(f"Could not generate the setup guide: {exc}")
 
