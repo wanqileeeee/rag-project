@@ -97,6 +97,40 @@ CHAT_KINDS = {
 }
 
 
+def render_messages(chat: dict[str, Any]) -> None:
+    for message in chat["messages"]:
+        avatar = "✈️" if message["role"] == "assistant" else "👤"
+        with st.chat_message(message["role"], avatar=avatar):
+            content = message["content"]
+            st.markdown(
+                content if message["role"] == "assistant" else escape_dollars(content)
+            )
+            if message.get("attachments"):
+                st.caption("Attached: " + ", ".join(message["attachments"]))
+            if message.get("sources"):
+                render_sources(message["sources"])
+
+
+OWNER_OPTIONS = ["1", "2", "3 or more"]
+PREMISES_OPTIONS = ["Home-based", "Commercial premises", "Online only", "Not decided"]
+REVENUE_OPTIONS = [
+    "Below S$100,000",
+    "S$100,000–S$499,999",
+    "S$500,000–S$999,999",
+    "S$1,000,000 or more",
+    "Not sure",
+]
+
+
+def profile_summary(profile: dict[str, str]) -> str:
+    owners = profile["owner_count"]
+    return (
+        f"Setup guide for: {profile['activity']} · {owners} "
+        f"owner{'' if owners == '1' else 's'} · {profile['premises']} · "
+        f"expected revenue {profile['revenue']}"
+    )
+
+
 def create_chat(kind: str = "qa") -> dict[str, Any]:
     return {
         "id": uuid4().hex,
@@ -213,17 +247,43 @@ st.markdown(
     section[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {
         gap: 0.1rem;
     }
-    .sidebar-brand {
-        font-size: 1.15rem;
-        font-weight: 650;
-        margin: 0 0 0.8rem 0.65rem;
+    /* Brand sits in the sidebar header row, next to the collapse button. */
+    [data-testid="stSidebarHeader"] {
+        align-items: center;
+    }
+    [data-testid="stLogoSpacer"] {
+        display: flex;
+        flex: 1;
+        align-items: center;
+    }
+    [data-testid="stLogoSpacer"]::after {
+        content: "✈️ BizStart";
+        padding-left: 0.65rem;
+        font-size: 1.45rem;
+        font-weight: 700;
+        white-space: nowrap;
+    }
+    /* Keep the collapse/expand controls visible instead of hover-only. */
+    [data-testid="stSidebarCollapseButton"],
+    [data-testid="stSidebarCollapseButton"] *,
+    [data-testid="stExpandSidebarButton"],
+    [data-testid="stExpandSidebarButton"] * {
+        visibility: visible !important;
+        opacity: 1 !important;
+    }
+    /* Padding (not margin) keeps labels inside their own row, so they never
+       overlap the button below; left padding matches the button text. */
+    /* Streamlit pulls markdown up with a -1rem bottom margin; cancel it here. */
+    section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"]:has(.sidebar-label) {
+        margin-bottom: 0;
     }
     .sidebar-label {
+        padding: 0.9rem 0.65rem 0.35rem;
+        margin: 0;
         font-size: 0.75rem;
         font-weight: 600;
         letter-spacing: 0.02em;
         opacity: 0.6;
-        margin: 1rem 0 0.25rem 0.65rem;
     }
 
     /* Example questions: four equal cards with centred text. */
@@ -351,7 +411,7 @@ def go_to(target: str) -> None:
 
 def is_empty_chat(chat: dict[str, Any]) -> bool:
     return not (
-        chat["messages"] or chat.get("setup_result") or chat["uploaded_names"]
+        chat["messages"] or chat["uploaded_names"]
     )
 
 
@@ -373,8 +433,6 @@ def start_chat(kind: str) -> None:
 
 
 with st.sidebar:
-    st.markdown('<div class="sidebar-brand">✈️ BizStart</div>', unsafe_allow_html=True)
-
     if nav_button("New chat", "new-chat", page == "new", icon=":material/add:"):
         go_to("new")
 
@@ -587,17 +645,7 @@ if page == "chat" and active_chat["kind"] == "qa":
             + ", ".join(active_chat["uploaded_names"])
         )
 
-    for message in chat_messages:
-        avatar = "✈️" if message["role"] == "assistant" else "👤"
-        with st.chat_message(message["role"], avatar=avatar):
-            content = message["content"]
-            st.markdown(
-                content if message["role"] == "assistant" else escape_dollars(content)
-            )
-            if message.get("attachments"):
-                st.caption("Attached: " + ", ".join(message["attachments"]))
-            if message.get("sources"):
-                render_sources(message["sources"])
+    render_messages(active_chat)
 
     submission = st.chat_input(
         "Message BizStart or add a reference...",
@@ -697,70 +745,133 @@ if page == "chat" and active_chat["kind"] == "qa":
     if official_retriever is None:
         st.info("The chat will be ready when official guidance has loaded.")
 
-if page == "chat" and active_chat["kind"] == "guide":
-    st.subheader("Build your business setup guide")
-    st.write(
-        "Tell us a little about your plan. BizStart will retrieve relevant "
-        "Singapore guidance and organise it into suggested next steps."
-    )
-    st.info(
-        "For information only—not legal or tax advice. Confirm current "
-        "requirements with ACRA, GoBusiness, and IRAS."
-    )
-
-    with st.form(f"business_setup_form-{active_chat['id']}", border=True):
+def render_setup_form(chat: dict[str, Any], *, regenerate: bool) -> None:
+    # Defaults come from the saved profile, so the form keeps its values after
+    # the user visits another page and comes back.
+    profile = chat.get("profile") or {}
+    with st.form(f"business_setup_form-{chat['id']}", border=not regenerate):
         activity = st.text_input(
             "What will your business do?",
+            value=profile.get("activity", ""),
             placeholder="e.g. home-based bakery, TikTok shop, freelance design",
         )
-        owner_count = st.selectbox("Number of owners", ["1", "2", "3 or more"])
+        owner_count = st.selectbox(
+            "Number of owners",
+            OWNER_OPTIONS,
+            index=OWNER_OPTIONS.index(profile.get("owner_count", "1")),
+        )
         premises = st.selectbox(
             "Where will it operate?",
-            ["Home-based", "Commercial premises", "Online only", "Not decided"],
+            PREMISES_OPTIONS,
+            index=PREMISES_OPTIONS.index(profile.get("premises", "Home-based")),
         )
         revenue = st.selectbox(
             "Expected annual revenue",
-            [
-                "Below S$100,000",
-                "S$100,000–S$499,999",
-                "S$500,000–S$999,999",
-                "S$1,000,000 or more",
-                "Not sure",
-            ],
+            REVENUE_OPTIONS,
+            index=REVENUE_OPTIONS.index(profile.get("revenue", "Below S$100,000")),
         )
         submitted = st.form_submit_button(
-            "Create my setup guide",
+            "Regenerate my setup guide" if regenerate else "Create my setup guide",
             type="primary",
-            use_container_width=True,
+            width="stretch",
             disabled=official_retriever is None,
         )
 
-    if submitted:
-        active_chat.pop("setup_result", None)
-        if not activity.strip():
-            st.error("Describe your business activity to generate a relevant guide.")
-        elif NRIC_PATTERN.search(activity):
-            st.error("Please remove your NRIC or other personal identifiers.")
-        else:
+    if not submitted:
+        return
+    if not activity.strip():
+        st.error("Describe your business activity to generate a relevant guide.")
+        return
+    if NRIC_PATTERN.search(activity):
+        st.error("Please remove your NRIC or other personal identifiers.")
+        return
+
+    new_profile = {
+        "activity": activity.strip(),
+        "owner_count": owner_count,
+        "premises": premises,
+        "revenue": revenue,
+    }
+    try:
+        with st.spinner("Finding guidance for your business..."):
+            result = build_setup_guide(
+                **new_profile,
+                official_retriever=official_retriever,
+                upload_retriever=chat["upload_retriever"],
+            )
+    except (RAGError, OSError, ValueError) as exc:
+        st.error(f"Could not generate the setup guide: {exc}")
+        return
+
+    # The guide becomes the first turn of the chat so follow-ups can build on it.
+    chat["profile"] = new_profile
+    chat["messages"] = [
+        {"role": "user", "content": profile_summary(new_profile)},
+        {"role": "assistant", "content": result.answer, "sources": result.sources},
+    ]
+    chat["title"] = chat_title(new_profile["activity"].capitalize())
+    st.rerun()
+
+
+if page == "chat" and active_chat["kind"] == "guide":
+    if not active_chat["messages"]:
+        st.subheader("Build your business setup guide")
+        st.write(
+            "Tell us a little about your plan. BizStart will retrieve relevant "
+            "Singapore guidance and organise it into suggested next steps. "
+            "You can ask follow-up questions once your guide is ready."
+        )
+        st.info(
+            "For information only—not legal or tax advice. Confirm current "
+            "requirements with ACRA, GoBusiness, and IRAS."
+        )
+        render_setup_form(active_chat, regenerate=False)
+    else:
+        with st.expander("Business profile", icon=":material/tune:"):
+            st.caption(
+                "Change your answers and regenerate. This replaces the guide and "
+                "clears follow-up questions in this chat."
+            )
+            render_setup_form(active_chat, regenerate=True)
+
+        render_messages(active_chat)
+
+        follow_up = st.chat_input(
+            "Ask a follow-up about your setup guide...",
+            disabled=official_retriever is None,
+            key=f"guide-input-{active_chat['id']}",
+        )
+        if follow_up and NRIC_PATTERN.search(follow_up):
+            st.warning(
+                "Please don't share your NRIC or other personal identifiers. "
+                "BizStart doesn't need them. Ask your question without it."
+            )
+        elif follow_up:
+            messages = active_chat["messages"]
+            # Always keep the profile and guide in context, plus recent turns.
+            history = messages[:2] + messages[2:][-4:]
+            messages.append({"role": "user", "content": follow_up})
             try:
-                with st.spinner("Finding guidance for your business..."):
-                    active_chat["setup_result"] = build_setup_guide(
-                        activity=activity.strip(),
-                        owner_count=owner_count,
-                        premises=premises,
-                        revenue=revenue,
+                with st.spinner("Searching official guidance..."):
+                    response = answer_question(
+                        follow_up,
                         official_retriever=official_retriever,
                         upload_retriever=active_chat["upload_retriever"],
+                        history=history,
                     )
-                active_chat["title"] = chat_title(activity.strip().capitalize())
-                st.rerun()
+                render_chat_response(active_chat, response)
             except (RAGError, OSError, ValueError) as exc:
-                st.error(f"Could not generate the setup guide: {exc}")
+                render_chat_response(
+                    active_chat,
+                    RAGResponse(
+                        answer=f"Could not answer this question: {exc}",
+                        sources=[],
+                    ),
+                )
+            st.rerun()
 
-    setup_result = active_chat.get("setup_result")
-    if setup_result:
-        st.markdown(setup_result.answer)
-        render_sources(setup_result.sources)
+    if official_retriever is None:
+        st.info("The setup guide will be ready when official guidance has loaded.")
 
 if page == "methodology":
     st.title("Methodology")
@@ -770,23 +881,59 @@ if page == "methodology":
     )
 
     st.subheader("Overall implementation")
+    st.write(
+        "BizStart follows a retrieval-augmented generation (RAG) pipeline. The "
+        "steps are grouped by RAG stage, with the advanced RAG technique used at "
+        "each stage in bold."
+    )
     st.markdown(
         """
-1. At startup, BizStart checks for an OpenAI API key.
-2. Official web pages are fetched by URL and local PDF files are extracted page by page.
-3. Documents are divided into overlapping text chunks of 1,000 characters with
-   200-character overlap.
-4. OpenAI text-embedding-3-small creates vector embeddings, and an in-memory
-   Chroma collection stores the shared official corpus.
-5. Chat questions are split into up to four topic queries plus the original question.
-   Setup profiles use five separate topic queries for structure, licences, GST, CPF,
-   and home-based business rules.
-6. Each query uses maximal marginal relevance (MMR) to retrieve up to six chunks
-   from the applicable official and chat-uploaded indexes.
-7. Repeated passages are removed and the remaining evidence is assembled with source labels.
-8. GPT-4o-mini generates a grounded answer or setup guide using only that evidence.
-9. The response is returned with source markers, source names, and PDF page numbers
-   where available.
+**Indexing (once at startup)**
+
+1. BizStart checks for an OpenAI API key.
+2. Official web pages are fetched by URL, and local PDFs are extracted page by
+   page. Each PDF is mapped to its official page URL for citations.
+3. Documents are split with a **recursive character splitter** into
+   1,000-character chunks with 200-character overlap. It tries paragraph, then
+   line, then sentence breaks, so related text stays together.
+4. OpenAI text-embedding-3-small embeds the chunks into an in-memory Chroma
+   vector store.
+
+**Pre-retrieval: improving the query**
+
+5. **Input guardrail:** messages containing an NRIC number are blocked before
+   anything is sent to OpenAI.
+6. **Query rewriting for follow-ups:** short follow-ups (under 10 words), such
+   as "which is better for me?", are combined with the previous question so
+   the search keeps its context.
+7. **Multi-query decomposition:** GPT-4o-mini splits each question into up to
+   four standalone sub-queries. Each is searched separately and the results are
+   combined.
+8. **Query routing by topic:** questions mentioning a condo, an HDB flat, a food
+   business or importing get an extra targeted query, so the matching URA, HDB,
+   SFA or Customs pages are always searched.
+9. **Setup guide queries:** the setup guide builds fixed queries from the form
+   (structure, ACRA registration, licences, GST, CPF), plus home-business or
+   online-seller queries depending on the premises selected.
+
+**Retrieval**
+
+10. Each query uses **maximal marginal relevance (MMR)**: it fetches the 20
+    closest chunks, then keeps the 6 that are both relevant and different from
+    each other, so answers are not built on near-duplicate passages.
+
+**Post-retrieval: refining the context and answer**
+
+11. Duplicate passages across queries are removed, and each source gets a
+    citation label (page title, or PDF title and page number).
+12. GPT-4o-mini answers **using only the retrieved evidence**, guided by
+    **few-shot examples** and rules: cite every claim, never state a figure that
+    is not in the evidence, and correct false assumptions explicitly.
+13. Citation markers are turned into clickable source links, and **only sources
+    the answer actually cites** are listed, so refusals show no sources.
+14. The setup guide's structure comparison table is built from fixed ACRA facts
+    rather than generated, because legal limits such as partner counts must not
+    be paraphrased.
 """
     )
     st.caption(
@@ -804,13 +951,19 @@ digraph qa {
     rankdir=LR;
     node [shape=box, style="rounded", fontname="Helvetica"];
     input [label="User question"];
+    guard [shape=diamond, label="Contains NRIC?"];
+    blocked [label="Warn user, nothing sent"];
     history [label="Last 6 chat messages"];
-    split [label="LLM creates topic queries"];
+    split [label="LLM splits into\nsub-queries"];
+    route [label="Add topic queries\n(condo, HDB, food, import)"];
     retrieve [label="MMR: up to 6 chunks\nper query and index"];
     evidence [label="Deduplicate citations\nand build evidence"];
     generate [label="GPT-4o-mini answer"];
     output [label="Answer + source markers"];
-    input -> split -> retrieve;
+    input -> guard;
+    guard -> blocked [label="yes"];
+    guard -> split [label="no"];
+    split -> route -> retrieve;
     history -> split [label="context for short questions"];
     retrieve -> evidence -> generate -> output;
 }
@@ -824,7 +977,9 @@ digraph qa {
 
     st.subheader("Use case 2: Personalised setup guide")
     st.write(
-        "The setup form combines the user's activity, owner count, premises, and revenue."
+        "Each setup guide is its own chat. The form combines the user's activity, "
+        "owner count, premises and revenue; the guide becomes the first answer, "
+        "and the user can then ask follow-up questions about it."
     )
     st.graphviz_chart(
         """
@@ -833,15 +988,17 @@ digraph guide {
     node [shape=box, style="rounded", fontname="Helvetica"];
     form [label="Business profile form"];
     validate [shape=diamond, label="Activity entered?"];
-    query [label="Build 5 topic queries"];
+    query [label="Build profile queries\n+ premises & topic queries"];
     retrieve [label="MMR: up to 6 chunks\nper query and index"];
     evidence [label="Deduplicate + combine evidence"];
-    generate [label="Generate grounded guide"];
-    sections [label="Structure, comparison,\nlicences + next steps"];
+    generate [label="Generate suggestion\n+ licence checklist"];
+    table [label="Add fixed ACRA\nstructure table"];
+    guide [label="Setup guide shown\nas first answer"];
+    followup [label="Follow-up questions\n(profile + guide as context)"];
     form -> validate;
     validate -> query [label="yes"];
     validate -> form [label="no"];
-    query -> retrieve -> evidence -> generate -> sections;
+    query -> retrieve -> evidence -> generate -> table -> guide -> followup;
 }
 """
     )
@@ -875,7 +1032,7 @@ digraph upload {
 
     st.subheader("Use case 4: Load or reload official sources")
     st.write(
-        "Official sources are loaded on first use or explicitly reloaded from the sidebar."
+        "Official sources are loaded on first use or explicitly reloaded from the About Us page."
     )
     st.graphviz_chart(
         """
